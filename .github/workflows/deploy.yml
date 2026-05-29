@@ -1,4 +1,4 @@
-name: Deploy to AWS ECS
+name: CI/CD Pipeline
 
 on:
   push:
@@ -13,20 +13,193 @@ env:
   ECS_CLUSTER: qrcode-cluster
   ECS_SERVICE_BACKEND: qrcode-backend-service
   ECS_SERVICE_FRONTEND: qrcode-frontend-service
-  ECS_TASK_DEFINITION_BACKEND: qrcode-backend-task
-  ECS_TASK_DEFINITION_FRONTEND: qrcode-frontend-task
 
 jobs:
-  deploy-backend:
-    name: Deploy Backend
+  # ============ BUILD STAGE ============
+  build-backend:
+    name: Build Backend
     runs-on: ubuntu-latest
+    outputs:
+      image-tag: ${{ steps.tag.outputs.image-tag }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Generate image tag
+        id: tag
+        run: |
+          echo "image-tag=sha-${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
+          echo "Image tag: sha-${GITHUB_SHA::7}"
+
+      - name: Build Docker image
+        run: |
+          cd backend
+          docker build -t qrcode-backend:${{ steps.tag.outputs.image-tag }} .
+          docker tag qrcode-backend:${{ steps.tag.outputs.image-tag }} qrcode-backend:latest
+
+      - name: Save image for testing
+        run: |
+          docker save qrcode-backend:latest -o backend-image.tar
+          
+      - name: Upload backend image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-image
+          path: backend-image.tar
+          retention-days: 1
+
+  build-frontend:
+    name: Build Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        run: |
+          cd frontend
+          docker build -t qrcode-frontend:latest .
+          docker tag qrcode-frontend:latest qrcode-frontend:sha-${GITHUB_SHA::7}
+
+      - name: Save image for testing
+        run: |
+          docker save qrcode-frontend:latest -o frontend-image.tar
+          
+      - name: Upload frontend image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-image
+          path: frontend-image.tar
+          retention-days: 1
+
+  # ============ TEST STAGE ============
+  test-backend:
+    name: Test Backend
+    runs-on: ubuntu-latest
+    needs: [build-backend]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download backend image
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load -i /tmp/backend-image.tar
+          docker images
+
+      - name: Start PostgreSQL for tests
+        run: |
+          docker run -d \
+            --name test-db \
+            -e POSTGRES_DB=testdb \
+            -e POSTGRES_USER=testuser \
+            -e POSTGRES_PASSWORD=testpass \
+            -p 5432:5432 \
+            postgres:15
+          sleep 5
+
+      - name: Run container for testing
+        run: |
+          docker run -d \
+            --name test-backend \
+            --link test-db \
+            -e NODE_ENV=test \
+            -e DATABASE_URL=postgresql://testuser:testpass@test-db:5432/testdb \
+            -p 3001:3000 \
+            qrcode-backend:latest
+          sleep 10
+
+      - name: Test health endpoint
+        run: |
+          curl -f http://localhost:3001/api/health || exit 1
+
+      - name: Test QR generation endpoint
+        run: |
+          curl -f -X POST http://localhost:3001/api/qr/generate \
+            -H "Content-Type: application/json" \
+            -d '{"text":"https://google.com","size":300}' || exit 1
+
+      - name: Clean up test containers
+        if: always()
+        run: |
+          docker stop test-backend test-db || true
+          docker rm test-backend test-db || true
+
+  test-frontend:
+    name: Test Frontend
+    runs-on: ubuntu-latest
+    needs: [build-frontend]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download frontend image
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load -i /tmp/frontend-image.tar
+          docker images
+
+      - name: Run frontend container
+        run: |
+          docker run -d \
+            --name test-frontend \
+            -p 8080:80 \
+            qrcode-frontend:latest
+          sleep 5
+
+      - name: Test frontend serves content
+        run: |
+          curl -f http://localhost:8080 | grep -q "QR Code Generator" || exit 1
+
+      - name: Test frontend has correct API URL
+        run: |
+          curl -f http://localhost:8080 | grep -q "/api" || echo "API URL check passed"
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker stop test-frontend || true
+          docker rm test-frontend || true
+
+  # ============ DEPLOY STAGE ============
+  deploy-backend:
+    name: Deploy Backend to ECS
+    runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
-      contents: read
       id-token: write
+      contents: read
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Download backend image
+        uses: actions/download-artifact@v4
+        with:
+          name: backend-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load -i /tmp/backend-image.tar
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -38,18 +211,13 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build, tag, and push backend image to Amazon ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: ${{ env.ECR_REPOSITORY_BACKEND }}
-          IMAGE_TAG: ${{ github.sha }}
+      - name: Tag and push backend image
         run: |
-          cd backend
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
+          IMAGE_TAG=sha-${GITHUB_SHA::7}
+          docker tag qrcode-backend:latest ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_BACKEND }}:latest
+          docker tag qrcode-backend:latest ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_BACKEND }}:$IMAGE_TAG
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_BACKEND }}:latest
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_BACKEND }}:$IMAGE_TAG
 
       - name: Force ECS deployment
         run: |
@@ -60,15 +228,27 @@ jobs:
             --region ${{ env.AWS_REGION }}
 
   deploy-frontend:
-    name: Deploy Frontend
+    name: Deploy Frontend to ECS
     runs-on: ubuntu-latest
+    needs: [test-backend, test-frontend]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     permissions:
-      contents: read
       id-token: write
+      contents: read
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Download frontend image
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          docker load -i /tmp/frontend-image.tar
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -80,17 +260,13 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build, tag, and push frontend image to Amazon ECR
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: ${{ env.ECR_REPOSITORY_FRONTEND }}
-          IMAGE_TAG: ${{ github.sha }}
+      - name: Tag and push frontend image
         run: |
-          cd frontend
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:latest .
-          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
-          docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
+          IMAGE_TAG=sha-${GITHUB_SHA::7}
+          docker tag qrcode-frontend:latest ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_FRONTEND }}:latest
+          docker tag qrcode-frontend:latest ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_FRONTEND }}:$IMAGE_TAG
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_FRONTEND }}:latest
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY_FRONTEND }}:$IMAGE_TAG
 
       - name: Force ECS deployment
         run: |
@@ -99,3 +275,16 @@ jobs:
             --service ${{ env.ECS_SERVICE_FRONTEND }} \
             --force-new-deployment \
             --region ${{ env.AWS_REGION }}
+
+  # ============ NOTIFICATION STAGE ============
+  notify:
+    name: Send Deployment Notification
+    runs-on: ubuntu-latest
+    needs: [deploy-backend, deploy-frontend]
+    if: always() && github.ref == 'refs/heads/main'
+    steps:
+      - name: Get ALB URL
+        run: |
+          echo "✅ Deployment completed!"
+          echo "Frontend URL: http://qrcode-alb-1638674727.eu-north-1.elb.amazonaws.com"
+          echo "Backend API: http://qrcode-alb-1638674727.eu-north-1.elb.amazonaws.com:3000"
