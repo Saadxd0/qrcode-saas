@@ -1,0 +1,46 @@
+{
+  "name": "qrcode-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.20.0",
+    "axios": "^1.6.0",
+    "@stripe/stripe-js": "^2.1.0",
+    "@stripe/react-stripe-js": "^2.5.0",
+    "chart.js": "^4.4.0",
+    "react-chartjs-2": "^5.2.0",
+    "react-hot-toast": "^2.4.1",
+    "html2canvas": "^1.4.1",
+    "jspdf": "^2.5.1",
+    "react-dropzone": "^14.2.3",
+    "react-color": "^2.19.3",
+    "qrcode": "^1.5.3",
+    "lucide-react": "^0.278.0"
+  },
+  "scripts": {
+    "start": "NODE_OPTIONS=--max_old_space_size=4096 GENERATE_SOURCEMAP=false react-scripts start",
+    "build": "react-scripts build",
+    "test": "react-scripts test",
+    "eject": "react-scripts eject"
+  },
+  "devDependencies": {
+    "react-scripts": "5.0.1",
+    "tailwindcss": "^3.3.0",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.31"
+  },
+  "browserslist": {
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
+  }
+}

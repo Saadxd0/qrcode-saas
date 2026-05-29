@@ -1,0 +1,31 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - echo Logging in to Amazon ECR...
+      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com
+      - COMMIT_HASH=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-7)
+      - IMAGE_TAG=${COMMIT_HASH:=latest}
+      - echo Building with tag $IMAGE_TAG
+  build:
+    commands:
+      - echo Building Frontend Docker image...
+      - cd frontend
+      - docker build -t $REPO_URI_FRONTEND:latest -t $REPO_URI_FRONTEND:$IMAGE_TAG .
+      - cd ../backend
+      - echo Building Backend Docker image...
+      - docker build -t $REPO_URI_BACKEND:latest -t $REPO_URI_BACKEND:$IMAGE_TAG .
+      - cd ..
+  post_build:
+    commands:
+      - echo Pushing Docker images...
+      - docker push $REPO_URI_FRONTEND:latest
+      - docker push $REPO_URI_FRONTEND:$IMAGE_TAG
+      - docker push $REPO_URI_BACKEND:latest
+      - docker push $REPO_URI_BACKEND:$IMAGE_TAG
+      - echo Writing image definitions file...
+      - printf '[{"name":"frontend","imageUri":"%s"},{"name":"backend","imageUri":"%s"}]' $REPO_URI_FRONTEND:$IMAGE_TAG $REPO_URI_BACKEND:$IMAGE_TAG > imagedefinitions.json
+
+artifacts:
+  files: imagedefinitions.json

@@ -1,0 +1,53 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                Int        @id @default(autoincrement())
+  email             String     @unique
+  passwordHash      String
+  name              String?
+  subscriptionPlan  String     @default("free")
+  subscriptionEnd   DateTime?
+  stripeCustomerId  String?    @unique
+  stripeSubscriptionId String?  @unique
+  apiKey            String?    @unique
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+  qrCodes           QRCode[]
+  requestsToday     Int        @default(0)
+  lastRequestReset  DateTime   @default(now())
+}
+
+model QRCode {
+  id           Int        @id @default(autoincrement())
+  userId       Int
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shortCode    String     @unique
+  originalText String     @db.Text
+  title        String?
+  config       Json
+  scans        Int        @default(0)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  analytics    Analytics[]
+}
+
+model Analytics {
+  id          Int      @id @default(autoincrement())
+  qrCodeId    Int
+  qrCode      QRCode   @relation(fields: [qrCodeId], references: [id], onDelete: Cascade)
+  scannedAt   DateTime @default(now())
+  ipAddress   String?
+  userAgent   String?
+  country     String?
+  city        String?
+  deviceType  String?
+  browser     String?
+  os          String?
+}
